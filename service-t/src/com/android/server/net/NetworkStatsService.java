@@ -698,6 +698,7 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
                 mDeps.enabledBroadcastNetworkStatsUpdatedRateLimiting(mContext);
 
         mSkDestroyListener = mDeps.makeSkDestroyListener((message) -> {
+            if (mCookieTagMap == null) return;
             final StructInetDiagSockId sockId = message.inetDiagMsg.id;
             try {
                 mCookieTagMap.deleteEntry(new S64(sockId.cookie));
