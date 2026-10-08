@@ -548,8 +548,16 @@ public class BpfNetMaps {
                 final UidOwnerValue oldMatch = sUidOwnerMap.getValue(new S32(uid));
 
                 if (oldMatch == null) {
-                    throw new ServiceSpecificException(ENOENT,
-                            "sUidOwnerMap does not have entry for uid: " + uid);
+                    // The uid holds no rules at all, so the requested removal is
+                    // already in effect. Treat as success to keep removeRule
+                    // idempotent: policy clears firewall chains at boot for uids
+                    // that never had a rule (e.g. freshly installed apps), which
+                    // otherwise surfaced as a stacked ENOENT error per uid in
+                    // NetworkPolicyManagerService ("problem setting firewall
+                    // uid rules", uid 10201/Photos on every boot).
+                    Log.d(TAG, "removeRule: uid " + uid
+                            + " has no entry, nothing to remove");
+                    return;
                 }
 
                 final UidOwnerValue newMatch = new UidOwnerValue(
