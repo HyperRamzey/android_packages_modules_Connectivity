@@ -27,9 +27,6 @@
 #include <net/if.h>
 #include <spawn.h>
 #include <sys/stat.h>
-
-// for bpf::isAtLeastKernelVersion (old-kernel CLAT verification skip)
-#include "BpfSyscallWrappers.h"
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
@@ -145,13 +142,6 @@ static void verifyClatPerms() {
     V2("map_clatd_clat_ingress6_map",             S_IFREG|0660, MAP_RW);
 
 #undef V2
-
-    // HACK: Some old vendor kernels lack ~5.10 backport of 'bpffs selinux genfscon' support.
-    // This is *NOT* supported, but let's allow, at least for now, to make 16 QPR2 boot on them.
-    if (!bpf::isAtLeastKernelVersion(5, 10, 0)) {
-        ALOGW("Kernel < 5.10 detected, skipping CLAT perms for legacy kernel.");
-        return;
-    }
 
     if (fatal) abort();
 }

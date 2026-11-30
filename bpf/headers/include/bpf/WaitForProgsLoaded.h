@@ -29,11 +29,11 @@ namespace bpf {
 // wait to 10s and proceed so that lmkd/netd can fall back to legacy paths
 // instead of hanging boot forever.
 static inline void waitForProgsLoaded() {
-    // bounded: 5+5s, then give up
-    for (int delay = 5; delay <= 10; delay *= 2) {
-        if (android::base::WaitForProperty("bpf.progs_loaded", "1", std::chrono::seconds(delay)))
+    // bounded: two 5s waits (10s total), then give up
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (android::base::WaitForProperty("bpf.progs_loaded", "1", std::chrono::seconds(5)))
             return;
-        ALOGW("Waited %ds for bpf.progs_loaded, still waiting...", delay);
+        ALOGW("Waited 5s for bpf.progs_loaded, still waiting...");
     }
     ALOGE("bpf.progs_loaded not set after 10s (BPF-less kernel?); continuing without BPF");
 }

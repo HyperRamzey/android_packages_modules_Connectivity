@@ -422,9 +422,9 @@ public class BpfNetMaps {
             try {
                 sLocalNetAccessMap.clear();
             } catch (ErrnoException e) {
-            // Old kernels without pinned BPF maps: tolerate and continue.
-            Log.e(TAG, "Failed to initialize local_net_access map: " + e);
-        }
+                // Old kernels without pinned BPF maps: tolerate and continue.
+                Log.e(TAG, "Failed to initialize local_net_access map: " + e);
+            }
 
             if (sLocalNetBlockedUidMap == null) {
                 sLocalNetBlockedUidMap = getLocalNetBlockedUidMap();

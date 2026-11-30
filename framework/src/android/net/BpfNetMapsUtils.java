@@ -204,10 +204,10 @@ public class BpfNetMapsUtils {
      *
      * @param configurationMap target configurationMap
      * @param chain target chain
-     * @return {@code true} if chain is enabled, {@code false} if chain is not enabled.
+     * @return {@code true} if chain is enabled, {@code false} if chain is not enabled or
+     *         the map cannot be read (absent pinned maps, old kernels).
+     * @throws ServiceSpecificException if the chain is invalid.
      * @throws UnsupportedOperationException if called on pre-T devices.
-     * @throws ServiceSpecificException in case of failure, with an error code indicating the
-     *                                  cause of the failure.
      */
     public static boolean isChainEnabled(
             final IBpfMap<S32, U32> configurationMap, final int chain) {
@@ -221,8 +221,9 @@ public class BpfNetMapsUtils {
             // Absent pinned maps (old kernels): no configuration means chain not enabled.
             if (config == null) return false;
             return (config.val & match) != 0;
-        } catch (Throwable e) {
-            // Old kernels without pinned BPF maps: chain not enabled.
+        } catch (ErrnoException e) {
+            // The map is present but the read failed (an absent map returns null above).
+            // Log it and report the chain as not enabled.
             android.util.Log.e("BpfNetMapsUtils", "Unable to get firewall chain status", e);
             return false;
         }
@@ -242,6 +243,12 @@ public class BpfNetMapsUtils {
     public static int getUidRule(final IBpfMap<S32, UidOwnerValue> uidOwnerMap,
             final int chain, final int uid) {
         throwIfPreT("getUidRule is not available on pre-T devices");
+
+        // BPF-less kernels: the map may be absent (null). Without the map nothing is
+        // enforced, so report the rule that does not block traffic.
+        if (uidOwnerMap == null) {
+            return FIREWALL_RULE_ALLOW;
+        }
 
         final long match = getMatchByFirewallChain(chain);
         final boolean isAllowList = isFirewallAllowList(chain);
@@ -287,8 +294,9 @@ public class BpfNetMapsUtils {
             uidRuleConfig = config.val;
             final UidOwnerValue value = uidOwnerMap.getValue(new Struct.S32(uid));
             uidMatch = (value != null) ? value.rule : 0L;
-        } catch (Throwable e) {
-            // Old kernels without pinned BPF maps: nothing is blocking.
+        } catch (ErrnoException e) {
+            // The map is present but the read failed (an absent map returns null above).
+            // Log it and report nothing as blocking.
             android.util.Log.e("BpfNetMapsUtils", "Unable to get firewall chain status", e);
             return BLOCKED_REASON_NONE;
         }
@@ -340,8 +348,9 @@ public class BpfNetMapsUtils {
      * @param uid The target uid.
      * @param isNetworkMetered Whether the target network is metered.
      *
-     * @return True if the network is blocked. Otherwise, false.
-     * @throws ServiceSpecificException if the read fails.
+     * @return True if the network is blocked. Otherwise, false. Returns false when the
+     *         firewall maps are absent or cannot be read (old kernels without pinned BPF maps).
+     * @throws UnsupportedOperationException if called on pre-T devices.
      *
      * @hide
      */
@@ -373,9 +382,9 @@ public class BpfNetMapsUtils {
      * On V+, the data saver status is set by platform code when enabling/disabling
      * data saver, which is synchronized.
      *
-     * @return whether Data Saver is enabled or disabled.
-     * @throws ServiceSpecificException in case of failure, with an error code indicating the
-     *                                  cause of the failure.
+     * @return whether Data Saver is enabled or disabled. Returns false when the map is
+     *         absent or cannot be read (old kernels without pinned BPF maps).
+     * @throws UnsupportedOperationException if called on pre-T devices.
      */
     public static boolean getDataSaverEnabled(IBpfMap<S32, U8> dataSaverEnabledMap) {
         throwIfPreT("getDataSaverEnabled is not available on pre-T devices");
@@ -387,8 +396,9 @@ public class BpfNetMapsUtils {
             // Absent pinned maps (old kernels): data saver considered disabled.
             if (value == null) return false;
             return value.val == DATA_SAVER_ENABLED;
-        } catch (Throwable e) {
-            // Old kernels without pinned BPF maps: data saver off.
+        } catch (ErrnoException e) {
+            // The map is present but the read failed (an absent map returns null above).
+            // Log it and report data saver as disabled.
             android.util.Log.e("BpfNetMapsUtils", "Unable to get data saver", e);
             return false;
         }

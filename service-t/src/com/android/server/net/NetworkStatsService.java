@@ -3281,7 +3281,7 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
             return mStatsFactory.readNetworkStatsSummaryXt();
         } catch (IOException e) {
             android.util.Log.e(TAG, "Failed grabbing network stats", e);
-            return new NetworkStats(1, 0);
+            return new NetworkStats(SystemClock.elapsedRealtime(), 0);
         }
     }
 
@@ -3290,7 +3290,7 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
             return mStatsFactory.readNetworkStatsDetail(uid, ifaces, tag);
         } catch (IOException e) {
             android.util.Log.e(TAG, "Failed grabbing network stats", e);
-            return new NetworkStats(1, 0);
+            return new NetworkStats(SystemClock.elapsedRealtime(), 0);
         }
     }
 

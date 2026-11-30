@@ -126,13 +126,21 @@ class BpfMapRO {
 
   public:
     explicit BpfMapRO<Key, Value>(const char* pathname) {
-        mMapFd.reset(mapRetrieveRO(pathname));
+        const int fd = mapRetrieveRO(pathname);
+        const int savedErrno = errno;
+        mMapFd.reset(fd);
         // Old vendor kernels (e.g. 4.4) cannot pin the BPF maps at all:
-        // mapRetrieveRO fails with ENOENT. Aborting here crash-loops
-        // system_server during boot. Keep the invalid fd instead - callers
-        // already handle !isValid()/Result errors gracefully; the abort
-        // below remains for genuine mismatches on kernels with maps.
-        if (mMapFd.ok()) abortOnMismatch(/* writable */ false);
+        // mapRetrieveRO fails with ENOENT (no bpffs entry) or ENOSYS (no bpf
+        // syscall). Aborting on those crash-loops system_server during boot.
+        // Keep the invalid fd instead - callers already handle !isValid()/
+        // Result errors gracefully. Every other failure (EACCES, EINVAL, ...)
+        // is a genuine mismatch on a kernel that does have maps, and still
+        // aborts as upstream does.
+        if (mMapFd.ok()) {
+            abortOnMismatch(/* writable */ false);
+        } else if (savedErrno != ENOENT && savedErrno != ENOSYS) {
+            Abort(savedErrno, "mapRetrieveRO(%s) failed", pathname);
+        }
     }
 
     Result<Key> getFirstKey() const {
@@ -337,10 +345,16 @@ class BpfMapRW : public BpfMapRO<Key, Value> {
     using BpfMapRO<Key, Value>::BpfMapRO;
 
     explicit BpfMapRW<Key, Value>(const char* pathname) {
-        mMapFd.reset(mapRetrieveRW(pathname));
-        // See BpfMapRO(const char*): absent pinned maps (old kernels) must
-        // not abort system_server; keep invalid fd, callers handle it.
-        if (mMapFd.ok()) abortOnMismatch(/* writable */ true);
+        const int fd = mapRetrieveRW(pathname);
+        const int savedErrno = errno;
+        mMapFd.reset(fd);
+        // See BpfMapRO(const char*): only an absent map/syscall (ENOENT,
+        // ENOSYS) is tolerated; genuine failures still abort.
+        if (mMapFd.ok()) {
+            abortOnMismatch(/* writable */ true);
+        } else if (savedErrno != ENOENT && savedErrno != ENOSYS) {
+            Abort(savedErrno, "mapRetrieveRW(%s) failed", pathname);
+        }
     }
 
     // Function that tries to get map from a pinned path.
