@@ -244,14 +244,17 @@ public class BpfNetMapsUtils {
             final int chain, final int uid) {
         throwIfPreT("getUidRule is not available on pre-T devices");
 
+        // Validate the chain before the map check so an invalid chain still throws
+        // EINVAL on BPF-less kernels, matching the documented contract (and
+        // isChainEnabled's ordering).
+        final long match = getMatchByFirewallChain(chain);
+        final boolean isAllowList = isFirewallAllowList(chain);
+
         // BPF-less kernels: the map may be absent (null). Without the map nothing is
         // enforced, so report the rule that does not block traffic.
         if (uidOwnerMap == null) {
             return FIREWALL_RULE_ALLOW;
         }
-
-        final long match = getMatchByFirewallChain(chain);
-        final boolean isAllowList = isFirewallAllowList(chain);
         try {
             final UidOwnerValue uidMatch = uidOwnerMap.getValue(new S32(uid));
             final boolean isMatchEnabled = uidMatch != null && (uidMatch.rule & match) != 0;
