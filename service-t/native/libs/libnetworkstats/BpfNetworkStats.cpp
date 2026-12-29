@@ -16,7 +16,12 @@
 
 #include <inttypes.h>
 #include <net/if.h>
+#include <stdio.h>
 #include <string.h>
+#include <map>
+#include <mutex>
+#include <string>
+#include <tuple>
 #include <unordered_set>
 
 #include <utils/Log.h>
@@ -251,18 +256,138 @@ int parseBpfNetworkStatsDetailInternal(std::vector<stats_line>& lines,
     return 0;
 }
 
+namespace {
+
+constexpr const char* kQtaguidStatsPath = "/proc/net/xt_qtaguid/stats";
+constexpr const char* kQtaguidIfaceStatsPath = "/proc/net/xt_qtaguid/iface_stat_fmt";
+
+struct QtaguidCounters {
+    uint64_t rxBytes = 0;
+    uint64_t rxPackets = 0;
+    uint64_t txBytes = 0;
+    uint64_t txPackets = 0;
+};
+
+using QtaguidDetailKey = std::tuple<std::string, uint32_t, uint32_t, uint32_t>;
+
+int64_t monotonicDelta(uint64_t cur, uint64_t prev) {
+    return (cur >= prev) ? static_cast<int64_t>(cur - prev) : 0;
+}
+
+// Parse /proc/net/xt_qtaguid/stats and emit incremental deltas matching
+// parseBpfNetworkStatsDetail's contract (NetworkStatsFactory folds each call's
+// output additively into mPersistSnapshot).
+// Kernel 4.4 format (net/netfilter/xt_qtaguid.c:pp_stats_line):
+//   idx iface 0x<acct_tag_hex> uid_tag_int cnt_set rx_bytes rx_packets tx_bytes tx_packets ...
+// where acct_tag_hex stores the 32-bit Android tag in bits 63..32.
+void parseQtaguidNetworkStatsDetail(std::vector<stats_line>* lines) {
+    lines->clear();
+    FILE* fp = fopen(kQtaguidStatsPath, "re");
+    if (!fp) return;
+
+    std::map<QtaguidDetailKey, QtaguidCounters> curSnapshot;
+    char buffer[384];
+    char iface[32];
+    uint64_t rawTag = 0;
+    uint32_t uid = 0, set = 0;
+    uint64_t rxBytes = 0, rxPackets = 0, txBytes = 0, txPackets = 0;
+
+    while (fgets(buffer, sizeof(buffer), fp) != nullptr) {
+        if (sscanf(buffer,
+                   "%*d %31s 0x%" SCNx64 " %" SCNu32 " %" SCNu32
+                   " %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64,
+                   iface, &rawTag, &uid, &set,
+                   &rxBytes, &rxPackets, &txBytes, &txPackets) != 8) {
+            continue;
+        }
+        if (strcmp(iface, "lo") == 0) continue;
+        const uint32_t tag = static_cast<uint32_t>(rawTag >> 32);
+        auto& acc = curSnapshot[QtaguidDetailKey{std::string(iface), uid, set, tag}];
+        acc.rxBytes += rxBytes;
+        acc.rxPackets += rxPackets;
+        acc.txBytes += txBytes;
+        acc.txPackets += txPackets;
+    }
+    fclose(fp);
+
+    static std::mutex sPrevLock;
+    static std::map<QtaguidDetailKey, QtaguidCounters> sPrevSnapshot;
+    std::lock_guard<std::mutex> guard(sPrevLock);
+
+    for (const auto& [key, cur] : curSnapshot) {
+        QtaguidCounters prev{};
+        auto it = sPrevSnapshot.find(key);
+        if (it != sPrevSnapshot.end()) prev = it->second;
+
+        const int64_t dRxBytes = monotonicDelta(cur.rxBytes, prev.rxBytes);
+        const int64_t dRxPackets = monotonicDelta(cur.rxPackets, prev.rxPackets);
+        const int64_t dTxBytes = monotonicDelta(cur.txBytes, prev.txBytes);
+        const int64_t dTxPackets = monotonicDelta(cur.txPackets, prev.txPackets);
+        if (dRxBytes == 0 && dRxPackets == 0 && dTxBytes == 0 && dTxPackets == 0) continue;
+
+        stats_line line = {};
+        strlcpy(line.iface, std::get<0>(key).c_str(), sizeof(line.iface));
+        line.uid = std::get<1>(key);
+        line.set = std::get<2>(key);
+        line.tag = std::get<3>(key);
+        line.rxBytes = dRxBytes;
+        line.rxPackets = dRxPackets;
+        line.txBytes = dTxBytes;
+        line.txPackets = dTxPackets;
+        lines->push_back(line);
+    }
+    sPrevSnapshot = std::move(curSnapshot);
+    groupNetworkStats(*lines);
+}
+
+// Parse /proc/net/xt_qtaguid/iface_stat_fmt (cumulative since boot, matching
+// parseBpfNetworkStatsDev's contract; skips header and loopback 'lo').
+void parseQtaguidNetworkStatsDev(std::vector<stats_line>* lines) {
+    lines->clear();
+    FILE* fp = fopen(kQtaguidIfaceStatsPath, "re");
+    if (!fp) return;
+
+    char buffer[384];
+    char iface[32];
+    uint64_t rxBytes = 0, rxPackets = 0, txBytes = 0, txPackets = 0;
+
+    while (fgets(buffer, sizeof(buffer), fp) != nullptr) {
+        if (sscanf(buffer, "%31s %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64,
+                   iface, &rxBytes, &rxPackets, &txBytes, &txPackets) != 5) {
+            continue;
+        }
+        if (strcmp(iface, "lo") == 0) continue;
+
+        stats_line line = {};
+        strlcpy(line.iface, iface, sizeof(line.iface));
+        line.uid = static_cast<uint32_t>(UID_ALL);
+        line.set = static_cast<uint32_t>(SET_ALL);
+        line.tag = static_cast<uint32_t>(TAG_NONE);
+        line.rxBytes = static_cast<int64_t>(rxBytes);
+        line.rxPackets = static_cast<int64_t>(rxPackets);
+        line.txBytes = static_cast<int64_t>(txBytes);
+        line.txPackets = static_cast<int64_t>(txPackets);
+        lines->push_back(line);
+    }
+    fclose(fp);
+    groupNetworkStats(*lines);
+}
+
+}  // namespace
+
 int parseBpfNetworkStatsDetail(std::vector<stats_line>* lines) {
     static BpfMapRO<uint32_t, uint32_t> configurationMap(CONFIGURATION_MAP_PATH);
     static BpfMap<StatsKey, StatsValue> statsMapA(STATS_MAP_A_PATH);
     static BpfMap<StatsKey, StatsValue> statsMapB(STATS_MAP_B_PATH);
-    // Old vendor kernels (e.g. 4.4) have no pinned BPF maps. Report
-    // empty stats with success: an error return surfaces as an exception
-    // in Java (IOException -> IllegalStateException) and has historically
-    // crashed system_server via the stats pullers. No maps = no data, which
-    // is exactly what returning zero lines conveys.
+    // Old vendor kernels (e.g. 4.4) have no pinned BPF maps. Fall back to
+    // /proc/net/xt_qtaguid/stats (emitting incremental deltas) with a once-logged
+    // warning so per-app data usage works without crashing system_server.
     if (!configurationMap.isValid() || !statsMapA.isValid() || !statsMapB.isValid()) {
-        ALOGW("[old-kernel] pinned stats maps unavailable - reporting empty stats");
-        lines->clear();
+        static std::once_flag sWarnOnce;
+        std::call_once(sWarnOnce, []() {
+            ALOGW("[old-kernel] pinned stats maps unavailable - falling back to xt_qtaguid");
+        });
+        parseQtaguidNetworkStatsDetail(lines);
         return 0;
     }
     auto configuration = configurationMap.readValue(CURRENT_STATS_MAP_CONFIGURATION_KEY);
@@ -326,7 +451,16 @@ int parseBpfNetworkStatsDevInternal(std::vector<stats_line>& lines,
 }
 
 int parseBpfNetworkStatsDev(std::vector<stats_line>* lines) {
-    return parseBpfNetworkStatsDevInternal(*lines, getIfaceStatsMap(), ifindex2name);
+    const auto& statsMap = getIfaceStatsMap();
+    if (!statsMap.isValid()) {
+        static std::once_flag sWarnOnce;
+        std::call_once(sWarnOnce, []() {
+            ALOGW("[old-kernel] pinned iface stats map unavailable - falling back to xt_qtaguid");
+        });
+        parseQtaguidNetworkStatsDev(lines);
+        return 0;
+    }
+    return parseBpfNetworkStatsDevInternal(*lines, statsMap, ifindex2name);
 }
 
 void groupNetworkStats(std::vector<stats_line>& lines) {

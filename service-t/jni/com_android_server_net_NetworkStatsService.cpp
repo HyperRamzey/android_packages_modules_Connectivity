@@ -73,21 +73,22 @@ static jobject statsValueToEntry(JNIEnv* env, StatsValue* stats) {
 }
 
 static int parseIfaceStats(const char* iface, StatsValue* stats) {
-    FILE *fp = fopen(QTAGUID_IFACE_STATS, "r");
+    FILE *fp = fopen(QTAGUID_IFACE_STATS, "re");
     if (fp == NULL) {
         return -1;
     }
 
     char buffer[384];
     char cur_iface[32];
-    uint64_t rxBytes, rxPackets, txBytes, txPackets, tcpRxPackets, tcpTxPackets;
+    uint64_t rxBytes, rxPackets, txBytes, txPackets;
 
     while (fgets(buffer, sizeof(buffer), fp) != NULL) {
-        int matched = sscanf(buffer, "%31s %" SCNu64 " %" SCNu64 " %" SCNu64
-                " %" SCNu64 " " "%*u %" SCNu64 " %*u %*u %*u %*u "
-                "%*u %" SCNu64 " %*u %*u %*u %*u", cur_iface, &rxBytes,
-                &rxPackets, &txBytes, &txPackets, &tcpRxPackets, &tcpTxPackets);
-        if (matched >= 5) {
+        int matched = sscanf(buffer, "%31s %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64,
+                cur_iface, &rxBytes, &rxPackets, &txBytes, &txPackets);
+        if (matched == 5) {
+            if (!iface && !strcmp(cur_iface, "lo")) {
+                continue;
+            }
             if (!iface || !strcmp(iface, cur_iface)) {
                 stats->rxBytes += rxBytes;
                 stats->rxPackets += rxPackets;
@@ -104,7 +105,7 @@ static int parseIfaceStats(const char* iface, StatsValue* stats) {
 }
 
 static int parseUidStats(const uint32_t uid, StatsValue* stats) {
-    FILE *fp = fopen(QTAGUID_UID_STATS, "r");
+    FILE *fp = fopen(QTAGUID_UID_STATS, "re");
     if (fp == NULL) {
         return -1;
     }
@@ -141,6 +142,7 @@ static jobject nativeGetTotalStat(JNIEnv* env, jclass clazz) {
     if (bpfGetIfaceStats(nullptr, &stats) == 0) {
         return statsValueToEntry(env, &stats);
     } else {
+        stats = {};
         if (parseIfaceStats(nullptr, &stats) == 0) {
             return statsValueToEntry(env, &stats);
         } else {
@@ -158,6 +160,7 @@ static jobject nativeGetIfaceStat(JNIEnv* env, jclass clazz, jstring iface) {
     if (bpfGetIfaceStats(iface8.c_str(), &stats) == 0) {
         return statsValueToEntry(env, &stats);
     } else {
+        stats = {};
         if (parseIfaceStats(iface8.c_str(), &stats) == 0) {
             return statsValueToEntry(env, &stats);
         } else {
@@ -167,12 +170,15 @@ static jobject nativeGetIfaceStat(JNIEnv* env, jclass clazz, jstring iface) {
 }
 
 static jobject nativeGetUidStat(JNIEnv* env, jclass clazz, jint uid) {
+    if (uid < 0) return nullptr;
+
     StatsValue stats = {};
 
     if (bpfGetUidStats(uid, &stats) == 0) {
         return statsValueToEntry(env, &stats);
     } else {
-        if (parseUidStats(uid, &stats) == 0) {
+        stats = {};
+        if (parseUidStats(static_cast<uint32_t>(uid), &stats) == 0) {
             return statsValueToEntry(env, &stats);
         } else {
             return nullptr;

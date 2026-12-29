@@ -339,20 +339,30 @@ public class BpfNetMaps {
 
     @RequiresApi(Build.VERSION_CODES.CUR_DEVELOPMENT)
     private static IBpfMap<U32, Bool> getLocalNetBlockedUidMap() {
+        if (sOldKernelBpfUnavailable) return new NullBpfMap<>();
         try {
             return SingleWriterBpfMap.getSingleton(LOCAL_NET_BLOCKED_UID_MAP_PATH,
                     U32.class, Bool.class);
         } catch (ErrnoException e) {
+            if (e.errno == android.system.OsConstants.ENOENT) {
+                sOldKernelBpfUnavailable = true;
+                return new NullBpfMap<>();
+            }
             throw new IllegalStateException("Cannot open local_net_blocked_uid map", e);
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.CUR_DEVELOPMENT)
     private static IBpfMap<LocalNetAccessKey, Bool> getLocalNetAccessMap() {
+        if (sOldKernelBpfUnavailable) return new NullBpfMap<>();
         try {
             return SingleWriterBpfMap.getSingleton(LOCAL_NET_ACCESS_MAP_PATH,
                     LocalNetAccessKey.class, Bool.class);
         } catch (ErrnoException e) {
+            if (e.errno == android.system.OsConstants.ENOENT) {
+                sOldKernelBpfUnavailable = true;
+                return new NullBpfMap<>();
+            }
             throw new IllegalStateException("Cannot open local_net_access map", e);
         }
     }
@@ -432,8 +442,8 @@ public class BpfNetMaps {
             try {
                 sLocalNetBlockedUidMap.clear();
             } catch (ErrnoException e) {
-                throw new IllegalStateException("Failed to initialize local_net_blocked_uid map",
-                        e);
+                // Old kernels without pinned BPF maps: tolerate and continue.
+                Log.e(TAG, "Failed to initialize local_net_blocked_uid map: " + e);
             }
         }
     }
@@ -911,6 +921,7 @@ public class BpfNetMaps {
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     public void swapActiveStatsMap() {
         throwIfPreT("swapActiveStatsMap is not available on pre-T devices");
+        if (sOldKernelBpfUnavailable) return;
 
         try {
             synchronized (sCurrentStatsMapConfigLock) {
@@ -991,6 +1002,9 @@ public class BpfNetMaps {
             final InetAddress address, final int protocol, final int remotePort,
             final boolean isAllowed) {
         throwIfPre25Q2("addLocalNetAccess is not available on pre-B devices");
+        if (sOldKernelBpfUnavailable || sLocalNetAccessMap == null) {
+            return;
+        }
         if (iface == null) {
             Log.e(TAG, "Null iface, skip addLocalNetAccess for " + address);
             return;
@@ -1028,6 +1042,9 @@ public class BpfNetMaps {
     public void removeLocalNetAccess(final int lpmBitlen, @Nullable final String iface,
             final InetAddress address, final int protocol, final int remotePort) {
         throwIfPre25Q2("removeLocalNetAccess is not available on pre-B devices");
+        if (sOldKernelBpfUnavailable || sLocalNetAccessMap == null) {
+            return;
+        }
         final int ifIndex;
         if (iface == null) {
             ifIndex = 0;
@@ -1064,6 +1081,9 @@ public class BpfNetMaps {
     public boolean getLocalNetAccess(final int lpmBitlen, @Nullable final String iface,
             final InetAddress address, final int protocol, final int remotePort) {
         throwIfPre25Q2("getLocalNetAccess is not available on pre-B devices");
+        if (sOldKernelBpfUnavailable || sLocalNetAccessMap == null) {
+            return true;
+        }
         final int ifIndex;
         if (iface == null) {
             ifIndex = 0;
@@ -1094,6 +1114,9 @@ public class BpfNetMaps {
     @RequiresApi(Build.VERSION_CODES.CUR_DEVELOPMENT)
     public void addUidToLocalNetBlockMap(final int uid) {
         throwIfPre25Q2("addUidToLocalNetBlockMap is not available on pre-B devices");
+        if (sOldKernelBpfUnavailable || sLocalNetBlockedUidMap == null) {
+            return;
+        }
         try {
             sLocalNetBlockedUidMap.updateEntry(new U32(uid), new Bool(true));
         } catch (ErrnoException e) {
@@ -1108,6 +1131,9 @@ public class BpfNetMaps {
     @RequiresApi(Build.VERSION_CODES.CUR_DEVELOPMENT)
     public boolean isUidBlockedFromUsingLocalNetwork(final int uid) {
         throwIfPre25Q2("isUidBlockedFromUsingLocalNetwork is not available on pre-B devices");
+        if (sOldKernelBpfUnavailable || sLocalNetBlockedUidMap == null) {
+            return false;
+        }
         try {
             final Bool value = sLocalNetBlockedUidMap.getValue(new U32(uid));
             return value == null ? false : value.val;
@@ -1125,8 +1151,7 @@ public class BpfNetMaps {
     @RequiresApi(Build.VERSION_CODES.CUR_DEVELOPMENT)
     public void removeUidFromLocalNetBlockMap(final int uid) {
         throwIfPre25Q2("removeUidFromLocalNetBlockMap is not available on pre-B devices");
-        if (sLocalNetBlockedUidMap == null) {
-            Log.w(TAG, "sLocalNetBlockedUidMap is null, skipping delete for uid: " + uid);
+        if (sOldKernelBpfUnavailable || sLocalNetBlockedUidMap == null) {
             return;
         }
         try {
@@ -1169,6 +1194,13 @@ public class BpfNetMaps {
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     public void setDataSaverEnabled(boolean enable) {
         throwIfPreT("setDataSaverEnabled is not available on pre-T devices");
+
+        if (sOldKernelBpfUnavailable) {
+            // ConnectivityService.setDataSaverEnabled() already invokes
+            // mNetd.bandwidthEnableDataSaver(enable) before calling us (outside
+            // mBlockedStatusTrackingUids); skip the redundant Binder IPC here.
+            return;
+        }
 
         try {
             final short config = enable ? DATA_SAVER_ENABLED : DATA_SAVER_DISABLED;

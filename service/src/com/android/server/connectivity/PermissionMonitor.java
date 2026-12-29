@@ -974,19 +974,10 @@ public class PermissionMonitor {
         // Update uid permission.
         updateAppIdTrafficPermission(uid);
         if (BpfNetMaps.isAtLeast25Q2()) {
-            try {
-                mBpfNetMaps.removeUidFromLocalNetBlockMap(uid);
-            } catch (NullPointerException e) {
-                Log.w(TAG, "BpfNetMaps.removeUidFromLocalNetBlockMap failed for UID " + uid + ": map is null");
-            }
-
-            try {
-                if (hasSdkSandbox(uid)) {
-                    mBpfNetMaps.removeUidFromLocalNetBlockMap(
-                            sProcessShim.toSdkSandboxUid(uid));
-                }
-            } catch (NullPointerException e) {
-                Log.w(TAG, "BpfNetMaps.removeUidFromLocalNetBlockMap failed for sandbox UID: map is null");
+            mBpfNetMaps.removeUidFromLocalNetBlockMap(uid);
+            if (hasSdkSandbox(uid)) {
+                mBpfNetMaps.removeUidFromLocalNetBlockMap(
+                        sProcessShim.toSdkSandboxUid(uid));
             }
         }
 
@@ -1041,7 +1032,6 @@ public class PermissionMonitor {
             }
         }
     }
-
 
     private static int getNetdPermissionMask(String[] requestedPermissions,
                                              int[] requestedPermissionsFlags) {

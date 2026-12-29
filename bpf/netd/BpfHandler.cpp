@@ -95,11 +95,11 @@ static Status initPrograms(const char* cg2_path) {
     RETURN_IF_NOT_OK(checkProgramAccessible(XT_BPF_INGRESS_PROG_PATH));
     auto ret = attachProgramToCgroup(BPF_EGRESS_PROG_PATH, cg_fd, BPF_CGROUP_INET_EGRESS);
     if (!isOk(ret)) {
-        ALOGE("Failed loading egress program");
+        ALOGE("Failed loading egress program: %s", ret.msg().c_str());
     }
     auto ret2 = attachProgramToCgroup(BPF_INGRESS_PROG_PATH, cg_fd, BPF_CGROUP_INET_INGRESS);
-    if (!isOk(ret)) {
-        ALOGE("Failed loading ingress program");
+    if (!isOk(ret2)) {
+        ALOGE("Failed loading ingress program: %s", ret2.msg().c_str());
     }
 
     // For the devices that support cgroup socket filter, the socket filter
@@ -197,18 +197,20 @@ static bool mainlineNetBpfLoadDone() {
 // copied with minor changes from waitForProgsLoaded()
 // p/m/C's staticlibs/native/bpf_headers/include/bpf/WaitForProgsLoaded.h
 static inline void waitForNetProgsLoaded() {
-    // infinite loop until success with 5/10/20/40/60/60/60... delay
-    for (int delay = 5;; delay *= 2) {
-        if (delay > 60) delay = 60;
-        if (WaitForProperty("init.svc.mdnsd_netbpfload", "stopped", std::chrono::seconds(delay)))
+    // Bounded wait (two 5s attempts = 10s total) matching waitForProgsLoaded()
+    // so BPF-less kernels never hang forever if mdnsd_netbpfload cannot load.
+    bool stopped = false;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (WaitForProperty("init.svc.mdnsd_netbpfload", "stopped", std::chrono::seconds(5))) {
+            stopped = true;
             break;
-        ALOGW("Waited %ds for init.svc.mdnsd_netbpfload=stopped, still waiting...", delay);
+        }
+        ALOGW("Waited 5s for init.svc.mdnsd_netbpfload=stopped, still waiting...");
     }
     if (!mainlineNetBpfLoadDone()) {
-        ALOGE("FATAL: init.svc.mdnsd_netbpfload=stopped, yet !mainlineNetBpfLoadDone");
-        // mdnsd_netbpfload is marked 'reboot_on_failure', init should start a reboot very soon now,
-        // spamming logs with an abort is pointless
-        for (;;);
+        ALOGW("[old-kernel] %s, yet !mainlineNetBpfLoadDone; continuing without BPF",
+              stopped ? "init.svc.mdnsd_netbpfload=stopped"
+                      : "timed out waiting for mdnsd_netbpfload");
     }
     return;
 }

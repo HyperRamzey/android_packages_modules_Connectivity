@@ -106,12 +106,23 @@ static void verifyClatPerms() {
     // failures here are 99% likely to be build problems.
     V(kClatdDir, S_IFDIR|0750, CLAT, SYSTEM, "system_file", DIR);
     V(kClatdBin, S_IFREG|S_ISUID|S_ISGID|0755, CLAT, CLAT, "clatd_exec", BIN);
+    if (fatal) abort();
 
     // Move on to verifying that the bpf programs and maps are as expected.
     // This relies on the kernel and bpfloader.
 
     // Clat BPF was only mainlined during T.
     if (!modules::sdklevel::IsAtLeastT()) return;
+
+    // Old vendor kernels (e.g. 4.4) lack the ~5.10 'bpffs selinux genfscon'
+    // backport, so the clatd BPF programs/maps are not (and cannot be) pinned
+    // with the expected permissions. Verifying (and aborting) here would
+    // crash-loop system_server on those kernels. Skip BPF verification instead;
+    // CLAT BPF offload is unavailable, the rest of connectivity continues to work.
+    if (!bpf::isAtLeastKernelVersion(5, 10, 0)) {
+        ALOGW("pre-5.10 kernel: skipping CLAT BPF permission verification (no pinned clatd BPF)");
+        return;
+    }
 
     V("/sys/fs/bpf", S_IFDIR|S_ISVTX|0777, ROOT, ROOT, "fs_bpf", DIR);
 
@@ -120,17 +131,6 @@ static void verifyClatPerms() {
     // pre-U we do not have selinux privs to getattr on bpf maps/progs
     // so while the below *should* be as listed, we have no way to actually verify
     if (!modules::sdklevel::IsAtLeastU()) return;
-
-    // Old vendor kernels (e.g. 4.4) lack the ~5.10 'bpffs selinux genfscon'
-    // backport, so the clatd BPF programs/maps are not (and cannot be) pinned
-    // with the expected permissions. Verifying (and aborting) here would
-    // crash-loop system_server on those kernels. Skip verification instead;
-    // CLAT (IPv4-over-IPv6 translation) is unavailable, the rest of
-    // connectivity continues to work.
-    if (!bpf::isAtLeastKernelVersion(5, 10, 0)) {
-        ALOGW("pre-5.10 kernel: skipping CLAT permission verification (no pinned clatd BPF)");
-        return;
-    }
 
 #define V2(path, md, vtype) \
     V("/sys/fs/bpf/net_shared/" path, (md), ROOT, SYSTEM, "fs_bpf_net_shared", vtype)
